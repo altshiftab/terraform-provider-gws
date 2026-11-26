@@ -13,9 +13,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/altshiftab/utils_go/pkg/http/types/fetch_config"
+	altshiftHttpUtils "github.com/altshiftab/utils_go/pkg/http/utils"
 	"github.com/altshiftab/utils_go/pkg/oauth2/types/token"
 	"github.com/altshiftab/utils_go/pkg/oauth2/types/token_source"
 
@@ -259,5 +261,96 @@ func TestConfigure_TokenSourceOutlivesConfigure(t *testing.T) {
 	_ = response.Body.Close()
 	if response.StatusCode != http.StatusNoContent {
 		t.Errorf("status = %d, want %d: the request did not carry the token fetched after Configure", response.StatusCode, http.StatusNoContent)
+	}
+}
+
+// TestRetryConfig_RateLimit answers as a Workspace API does a caller who asks too often, and as one
+// does a caller who may not: only the first is worth asking again.
+func TestRetryConfig_RateLimit(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name      string
+		reason    string
+		wantCalls int32
+		wantErr   bool
+	}{
+		{name: "rate limited", reason: "userRateLimitExceeded", wantCalls: 2},
+		{name: "forbidden", reason: "forbidden", wantCalls: 1, wantErr: true},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if calls.Add(1) == 1 {
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write([]byte(`{"error":{"code":403,"errors":[{"reason":"` + testCase.reason + `"}]}}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{}`))
+			}))
+			t.Cleanup(server.Close)
+
+			_, _, err := altshiftHttpUtils.Fetch(t.Context(), server.URL, fetch_config.WithRetryConfig(retryConfig))
+			if (err != nil) != testCase.wantErr || calls.Load() != testCase.wantCalls {
+				t.Errorf("%d calls, %v; want %d calls", calls.Load(), err, testCase.wantCalls)
+			}
+		})
+	}
+}
+
+// TestConfigure_ServiceAccountScopes refuses a service account block that names no scopes, as the
+// impersonation block does: with domain-wide delegation, the set asked for is what the account
+// may do.
+func TestConfigure_ServiceAccountScopes(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name   string
+		scopes []string
+	}{
+		{name: "none named", scopes: nil},
+		{name: "empty", scopes: []string{}},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			gws := New("test")()
+			schemaResp := &provider.SchemaResponse{}
+			gws.Schema(t.Context(), provider.SchemaRequest{}, schemaResp)
+			objectType, ok := schemaResp.Schema.Type().TerraformType(t.Context()).(tftypes.Object)
+			if !ok {
+				t.Fatal("provider schema type is not an object")
+			}
+			blockType, ok := objectType.AttributeTypes["service_account"].(tftypes.Object)
+			if !ok {
+				t.Fatal("service_account is not an object")
+			}
+			scopes := tftypes.NewValue(tftypes.List{ElementType: tftypes.String}, nil)
+			if testCase.scopes != nil {
+				scopes = tftypes.NewValue(tftypes.List{ElementType: tftypes.String}, []tftypes.Value{})
+			}
+			values := make(map[string]tftypes.Value, len(objectType.AttributeTypes))
+			for name, attributeType := range objectType.AttributeTypes {
+				values[name] = tftypes.NewValue(attributeType, nil)
+			}
+			values["service_account"] = tftypes.NewValue(blockType, map[string]tftypes.Value{
+				"credentials": tftypes.NewValue(tftypes.String, `{"type":"service_account"}`),
+				"subject":     tftypes.NewValue(tftypes.String, "admin@example.com"),
+				"scopes":      scopes,
+			})
+
+			resp := &provider.ConfigureResponse{}
+			gws.Configure(t.Context(), provider.ConfigureRequest{Config: tfsdk.Config{Schema: schemaResp.Schema, Raw: tftypes.NewValue(objectType, values)}}, resp)
+			if !resp.Diagnostics.HasError() {
+				t.Error("a service account without scopes was configured")
+			}
+		})
 	}
 }

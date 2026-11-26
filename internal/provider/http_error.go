@@ -20,8 +20,8 @@ import (
 // altshift fetch helpers attach to errors. It carries the request and response
 // along with their bodies, which the API call sites otherwise discard.
 func httpContextFromError(err error) *altshiftHttpTypes.HttpContext {
-	var contextErr altshiftErrors.ContextErrorI
-	if !errors.As(err, &contextErr) {
+	contextErr, ok := errors.AsType[altshiftErrors.ContextErrorI](err)
+	if !ok {
 		return nil
 	}
 
