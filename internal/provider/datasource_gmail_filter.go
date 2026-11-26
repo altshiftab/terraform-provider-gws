@@ -156,8 +156,8 @@ func (d *gmailFilterDataSource) Read(ctx context.Context, req datasource.ReadReq
 	}
 
 	config.FilterId = types.StringValue(apiFilter.Id)
-	config.Criteria = mapCriteriaToModel(apiFilter.Criteria)
-	action, diags := mapActionToModel(ctx, apiFilter.Action)
+	config.Criteria = mapCriteriaToModel(apiFilter.Criteria, nil)
+	action, diags := mapActionToModel(ctx, apiFilter.Action, nil)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return

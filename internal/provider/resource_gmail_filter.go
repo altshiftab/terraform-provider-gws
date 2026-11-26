@@ -238,7 +238,7 @@ func (r *gmailFilterResource) Delete(ctx context.Context, req resource.DeleteReq
 	filterId := state.FilterId.ValueString()
 
 	err := r.client.DeleteFilter(ctx, userId, filterId, fetchOptions(r.providerData)...)
-	if err != nil {
+	if err != nil && !isNotFound(err) {
 		resp.Diagnostics.AddError(
 			"Error deleting Gmail filter",
 			fmt.Sprintf("Could not delete filter %s for user %s: %s", filterId, userId, apiErrorDetail(err)),
@@ -329,76 +329,76 @@ func mapFilterToResourceState(ctx context.Context, f *filter.Filter, state *gmai
 	state.FilterId = types.StringValue(f.Id)
 
 	var diags diag.Diagnostics
-	state.Criteria = mapCriteriaToModel(f.Criteria)
-	action, d := mapActionToModel(ctx, f.Action)
+	state.Criteria = mapCriteriaToModel(f.Criteria, state.Criteria)
+	action, d := mapActionToModel(ctx, f.Action, state.Action)
 	diags = append(diags, d...)
 	state.Action = action
 
 	return diags
 }
 
-func mapCriteriaToModel(c *filter.Criteria) *gmailFilterCriteriaModel {
+// mapCriteriaToModel reads criteria as Gmail answers with them, which leaves out every value that is
+// false, 0 or empty. Such a value stays as configured -- null, or set to the zero value -- in prior,
+// the plan or the state; with no prior, as for a data source, it is null.
+func mapCriteriaToModel(c *filter.Criteria, prior *gmailFilterCriteriaModel) *gmailFilterCriteriaModel {
 	if c == nil {
-		return nil
+		if prior == nil {
+			return nil
+		}
+		c = &filter.Criteria{}
+	}
+	if prior == nil {
+		prior = &gmailFilterCriteriaModel{}
 	}
 
-	m := &gmailFilterCriteriaModel{
-		From:           stringValueOrNull(c.From),
-		To:             stringValueOrNull(c.To),
-		Subject:        stringValueOrNull(c.Subject),
-		Query:          stringValueOrNull(c.Query),
-		NegatedQuery:   stringValueOrNull(c.NegatedQuery),
-		HasAttachment:  boolValueOrNull(c.HasAttachment),
-		ExcludeChats:   boolValueOrNull(c.ExcludeChats),
-		SizeComparison: stringValueOrNull(string(c.SizeComparison)),
+	return &gmailFilterCriteriaModel{
+		From:           optionalStringValue(c.From, prior.From),
+		To:             optionalStringValue(c.To, prior.To),
+		Subject:        optionalStringValue(c.Subject, prior.Subject),
+		Query:          optionalStringValue(c.Query, prior.Query),
+		NegatedQuery:   optionalStringValue(c.NegatedQuery, prior.NegatedQuery),
+		HasAttachment:  optionalBoolValue(c.HasAttachment, prior.HasAttachment),
+		ExcludeChats:   optionalBoolValue(c.ExcludeChats, prior.ExcludeChats),
+		Size:           optionalInt64Value(int64(c.Size), prior.Size),
+		SizeComparison: optionalStringValue(string(c.SizeComparison), prior.SizeComparison),
 	}
-	if c.Size != 0 {
-		m.Size = types.Int64Value(int64(c.Size))
-	} else {
-		m.Size = types.Int64Null()
-	}
-	return m
 }
 
-func mapActionToModel(ctx context.Context, a *filter.Action) (*gmailFilterActionModel, diag.Diagnostics) {
+// mapActionToModel reads an action as mapCriteriaToModel reads criteria.
+func mapActionToModel(ctx context.Context, a *filter.Action, prior *gmailFilterActionModel) (*gmailFilterActionModel, diag.Diagnostics) {
 	if a == nil {
-		return nil, nil
+		if prior == nil {
+			return nil, nil
+		}
+		a = &filter.Action{}
+	}
+	if prior == nil {
+		prior = &gmailFilterActionModel{AddLabelIds: types.ListNull(types.StringType), RemoveLabelIds: types.ListNull(types.StringType)}
 	}
 
 	var diags diag.Diagnostics
 	m := &gmailFilterActionModel{
-		Forward: stringValueOrNull(a.Forward),
+		Forward: optionalStringValue(a.Forward, prior.Forward),
 	}
 
-	if len(a.AddLabelIds) > 0 {
-		list, d := types.ListValueFrom(ctx, types.StringType, a.AddLabelIds)
-		diags = append(diags, d...)
-		m.AddLabelIds = list
-	} else {
-		m.AddLabelIds = types.ListNull(types.StringType)
-	}
-
-	if len(a.RemoveLabelIds) > 0 {
-		list, d := types.ListValueFrom(ctx, types.StringType, a.RemoveLabelIds)
-		diags = append(diags, d...)
-		m.RemoveLabelIds = list
-	} else {
-		m.RemoveLabelIds = types.ListNull(types.StringType)
-	}
+	var d diag.Diagnostics
+	m.AddLabelIds, d = optionalListValue(ctx, a.AddLabelIds, prior.AddLabelIds)
+	diags = append(diags, d...)
+	m.RemoveLabelIds, d = optionalListValue(ctx, a.RemoveLabelIds, prior.RemoveLabelIds)
+	diags = append(diags, d...)
 
 	return m, diags
 }
 
-func stringValueOrNull(s string) types.String {
-	if s == "" {
-		return types.StringNull()
+// optionalListValue is returned for an optional list Gmail leaves out when it is empty: empty, it
+// stays as configured, null or [].
+func optionalListValue(ctx context.Context, returned []string, configured types.List) (types.List, diag.Diagnostics) {
+	if len(returned) > 0 {
+		return types.ListValueFrom(ctx, types.StringType, returned)
 	}
-	return types.StringValue(s)
-}
+	if !configured.IsNull() && !configured.IsUnknown() && len(configured.Elements()) == 0 {
+		return configured, nil
+	}
 
-func boolValueOrNull(b bool) types.Bool {
-	if !b {
-		return types.BoolNull()
-	}
-	return types.BoolValue(b)
+	return types.ListNull(types.StringType), nil
 }

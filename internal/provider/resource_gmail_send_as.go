@@ -2,11 +2,13 @@ package provider
 
 import (
 	"context"
+	"encoding/json/v2"
 	"fmt"
 	"strings"
 
 	"github.com/altshiftab/utils_go/pkg/cloud/gws/gmail"
 	"github.com/altshiftab/utils_go/pkg/cloud/gws/gmail/types/send_as"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -137,7 +139,9 @@ func (r *gmailSendAsResource) Create(ctx context.Context, req resource.CreateReq
 		return
 	}
 
+	configured := plan.Signature
 	mapSendAsToState(created, &plan)
+	resp.Diagnostics.Append(keepConfiguredSignature(ctx, configured, &plan, resp.Private)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
@@ -163,6 +167,7 @@ func (r *gmailSendAsResource) Read(ctx context.Context, req resource.ReadRequest
 	}
 
 	mapSendAsToState(apiSendAs, &state)
+	resp.Diagnostics.Append(readSignature(ctx, &state, req.Private, resp.Private)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 }
 
@@ -189,7 +194,9 @@ func (r *gmailSendAsResource) Update(ctx context.Context, req resource.UpdateReq
 		return
 	}
 
+	configured := plan.Signature
 	mapSendAsToState(updated, &plan)
+	resp.Diagnostics.Append(keepConfiguredSignature(ctx, configured, &plan, resp.Private)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
@@ -204,7 +211,7 @@ func (r *gmailSendAsResource) Delete(ctx context.Context, req resource.DeleteReq
 	sendAsEmail := state.SendAsEmail.ValueString()
 
 	err := r.client.DeleteSendAs(ctx, userId, sendAsEmail, fetchOptions(r.providerData)...)
-	if err != nil {
+	if err != nil && !isNotFound(err) {
 		resp.Diagnostics.AddError(
 			"Error deleting Gmail send-as alias",
 			fmt.Sprintf("Could not delete send-as alias %s for user %s: %s", sendAsEmail, userId, apiErrorDetail(err)),
@@ -253,28 +260,67 @@ func mapSendAsToState(s *send_as.SendAs, state *gmailSendAsResourceModel) {
 		return
 	}
 
-	state.SendAsEmail = types.StringValue(s.SendAsEmail)
+	state.SendAsEmail = addressValue(s.SendAsEmail, state.SendAsEmail)
 
-	// These are optional (not computed); map the API's empty strings back to null
-	// so the result stays consistent with a config that leaves them unset.
-	if s.DisplayName != "" {
-		state.DisplayName = types.StringValue(s.DisplayName)
-	} else {
-		state.DisplayName = types.StringNull()
-	}
-	if s.ReplyToAddress != "" {
-		state.ReplyToAddress = types.StringValue(s.ReplyToAddress)
-	} else {
-		state.ReplyToAddress = types.StringNull()
-	}
-	if s.Signature != "" {
-		state.Signature = types.StringValue(s.Signature)
-	} else {
-		state.Signature = types.StringNull()
-	}
+	// These are optional (not computed); an empty string from the API stays as configured, null or "".
+	state.DisplayName = optionalStringValue(s.DisplayName, state.DisplayName)
+	state.ReplyToAddress = optionalStringValue(s.ReplyToAddress, state.ReplyToAddress)
+	state.Signature = optionalStringValue(s.Signature, state.Signature)
 
 	state.TreatAsAlias = types.BoolValue(s.TreatAsAlias)
 	state.IsPrimary = types.BoolValue(s.IsPrimary)
 	state.IsDefault = types.BoolValue(s.IsDefault)
 	state.VerificationStatus = types.StringValue(s.VerificationStatus)
+}
+
+// signatureKey names the private state that records how Gmail stored the configured signature.
+const signatureKey = "signature"
+
+// storedSignature is a signature as configured and as Gmail stored it. Gmail sanitises the HTML of
+// a signature before it stores it, so what it answers with can differ from what it was given while
+// meaning the same.
+type storedSignature struct {
+	Configured string `json:"configured"`
+	Stored     string `json:"stored"`
+}
+
+type privateState interface {
+	GetKey(ctx context.Context, key string) ([]byte, diag.Diagnostics)
+	SetKey(ctx context.Context, key string, value []byte) diag.Diagnostics
+}
+
+// keepConfiguredSignature writes the configured signature to state in place of the one Gmail
+// stored, and records the pair, so that Read can tell Gmail's sanitising from a signature changed
+// out of band.
+func keepConfiguredSignature(ctx context.Context, configured types.String, state *gmailSendAsResourceModel, private privateState) diag.Diagnostics {
+	if configured.IsNull() || configured.IsUnknown() || state.Signature.Equal(configured) {
+		return private.SetKey(ctx, signatureKey, nil)
+	}
+
+	recorded, err := json.Marshal(&storedSignature{Configured: configured.ValueString(), Stored: state.Signature.ValueString()})
+	if err != nil {
+		return diag.Diagnostics{diag.NewErrorDiagnostic("Error recording the stored signature", err.Error())}
+	}
+	state.Signature = configured
+
+	return private.SetKey(ctx, signatureKey, recorded)
+}
+
+// readSignature reads back as configured a signature Gmail still holds as it stored it.
+func readSignature(ctx context.Context, state *gmailSendAsResourceModel, previous privateState, next privateState) diag.Diagnostics {
+	recorded, diagnostics := previous.GetKey(ctx, signatureKey)
+	if diagnostics.HasError() || len(recorded) == 0 {
+		return diagnostics
+	}
+
+	var signature storedSignature
+	if err := json.Unmarshal(recorded, &signature); err != nil {
+		return append(diagnostics, next.SetKey(ctx, signatureKey, nil)...)
+	}
+	if state.Signature.ValueString() == signature.Stored {
+		state.Signature = types.StringValue(signature.Configured)
+		return diagnostics
+	}
+
+	return append(diagnostics, next.SetKey(ctx, signatureKey, nil)...)
 }

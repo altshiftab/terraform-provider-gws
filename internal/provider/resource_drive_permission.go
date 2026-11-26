@@ -231,7 +231,7 @@ func (r *drivePermissionResource) Delete(ctx context.Context, req resource.Delet
 	permissionId := state.Id.ValueString()
 
 	err := r.client.DeletePermission(ctx, fileId, permissionId, fetchOptions(r.providerData)...)
-	if err != nil {
+	if err != nil && !isNotFound(err) {
 		resp.Diagnostics.AddError(
 			"Error deleting Drive permission",
 			fmt.Sprintf("Could not delete permission %s on file %s: %s", permissionId, fileId, apiErrorDetail(err)),
@@ -303,7 +303,7 @@ func mapDrivePermissionToState(apiPermission *permission.Permission, state *driv
 	state.DisplayName = types.StringValue(apiPermission.DisplayName)
 
 	if apiPermission.EmailAddress != "" {
-		state.EmailAddress = types.StringValue(apiPermission.EmailAddress)
+		state.EmailAddress = addressValue(apiPermission.EmailAddress, state.EmailAddress)
 	} else {
 		state.EmailAddress = types.StringNull()
 	}
