@@ -20,6 +20,7 @@ import (
 var (
 	_ resource.Resource                = &userResource{}
 	_ resource.ResourceWithImportState = &userResource{}
+	_ resource.ResourceWithModifyPlan  = &userResource{}
 )
 
 type userResourceModel struct {
@@ -92,7 +93,7 @@ func (r *userResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 			"password": schema.StringAttribute{
 				Optional:    true,
 				Sensitive:   true,
-				Description: "The user's password. Required when creating a new user.",
+				Description: "The user's initial password. Required when creating a new user. It is sent when the user is created and whenever it changes here, and at no other time: a password the user has chosen since is left as it is. An import does not send it.",
 			},
 			"hash_function": schema.StringAttribute{
 				Optional:    true,
@@ -102,7 +103,7 @@ func (r *userResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 				Optional:    true,
 				Computed:    true,
 				Default:     booldefault.StaticBool(false),
-				Description: "Whether the user has super administrator privileges.",
+				Description: "Whether the user has super administrator privileges, granted and revoked through the Directory API's makeAdmin.",
 			},
 			"suspended": schema.BoolAttribute{
 				Optional:    true,
@@ -120,7 +121,7 @@ func (r *userResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 				Optional:    true,
 				Computed:    true,
 				Default:     booldefault.StaticBool(false),
-				Description: "Whether the user must change their password at next login.",
+				Description: "Whether the user must change their password at next login. Google clears it once the user has, which is not read as a change: it is asked of the user again only when it or the password changes here.",
 			},
 			"ip_whitelisted": schema.BoolAttribute{
 				Optional:    true,
@@ -245,6 +246,58 @@ func (r *userResource) Configure(_ context.Context, req resource.ConfigureReques
 	r.providerData = data
 }
 
+// ModifyPlan leaves unknown what an update changes besides what is configured: the etag, the full
+// name a changed name forms, and the reason a changed suspension gives.
+func (r *userResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+
+	var state, plan userResourceModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	nameChanged := !state.GivenName.Equal(plan.GivenName) || !state.FamilyName.Equal(plan.FamilyName)
+	changed := nameChanged ||
+		!state.PrimaryEmail.Equal(plan.PrimaryEmail) ||
+		!state.Password.Equal(plan.Password) ||
+		!state.HashFunction.Equal(plan.HashFunction) ||
+		!state.IsAdmin.Equal(plan.IsAdmin) ||
+		!state.Suspended.Equal(plan.Suspended) ||
+		!state.Archived.Equal(plan.Archived) ||
+		!state.ChangePasswordAtNextLogin.Equal(plan.ChangePasswordAtNextLogin) ||
+		!state.IpWhitelisted.Equal(plan.IpWhitelisted) ||
+		!state.IncludeInGlobalAddressList.Equal(plan.IncludeInGlobalAddressList) ||
+		!state.OrgUnitPath.Equal(plan.OrgUnitPath) ||
+		!state.RecoveryEmail.Equal(plan.RecoveryEmail) ||
+		!state.RecoveryPhone.Equal(plan.RecoveryPhone)
+	if !changed {
+		return
+	}
+
+	plan.Etag = types.StringUnknown()
+	if nameChanged {
+		plan.FullName = types.StringUnknown()
+	}
+	if !state.Suspended.Equal(plan.Suspended) {
+		plan.SuspensionReason = types.StringUnknown()
+	}
+	resp.Diagnostics.Append(resp.Plan.Set(ctx, plan)...)
+}
+
+// makeAdmin grants or revokes super administrator privileges, which users.insert and users.update
+// ignore: isAdmin is output only on the user.
+func (r *userResource) makeAdmin(ctx context.Context, userKey string, isAdmin types.Bool) error {
+	if err := r.client.MakeUserAdmin(ctx, userKey, isAdmin.ValueBool(), fetchOptions(r.providerData)...); err != nil {
+		return fmt.Errorf("make user admin: %w", err)
+	}
+
+	return nil
+}
+
 func (r *userResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan userResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -260,7 +313,6 @@ func (r *userResource) Create(ctx context.Context, req resource.CreateRequest, r
 		},
 		Password:                   plan.Password.ValueString(),
 		HashFunction:               plan.HashFunction.ValueString(),
-		IsAdmin:                    plan.IsAdmin.ValueBool(),
 		Suspended:                  plan.Suspended.ValueBool(),
 		Archived:                   plan.Archived.ValueBool(),
 		ChangePasswordAtNextLogin:  plan.ChangePasswordAtNextLogin.ValueBool(),
@@ -280,7 +332,20 @@ func (r *userResource) Create(ctx context.Context, req resource.CreateRequest, r
 		return
 	}
 
+	isAdmin := plan.IsAdmin
 	mapUserToState(createdUser, &plan)
+	if isAdmin.ValueBool() {
+		if err := r.makeAdmin(ctx, createdUser.Id, isAdmin); err != nil {
+			resp.Diagnostics.AddError(
+				"Error making user an administrator",
+				fmt.Sprintf("Created user %s, but could not make them a super administrator: %s", plan.PrimaryEmail.ValueString(), apiErrorDetail(err)),
+			)
+			plan.IsAdmin = types.BoolValue(false)
+			resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
+			return
+		}
+		plan.IsAdmin = types.BoolValue(true)
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
@@ -331,7 +396,6 @@ func (r *userResource) Update(ctx context.Context, req resource.UpdateRequest, r
 			GivenName:  plan.GivenName.ValueString(),
 			FamilyName: plan.FamilyName.ValueString(),
 		},
-		IsAdmin:                    plan.IsAdmin.ValueBool(),
 		Suspended:                  plan.Suspended.ValueBool(),
 		Archived:                   plan.Archived.ValueBool(),
 		ChangePasswordAtNextLogin:  plan.ChangePasswordAtNextLogin.ValueBool(),
@@ -342,9 +406,28 @@ func (r *userResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		RecoveryPhone:              plan.RecoveryPhone.ValueString(),
 	}
 
-	if !plan.Password.IsNull() && !plan.Password.IsUnknown() {
+	// The password goes only when it changes here: sent with every update, it would reset one the
+	// user has chosen since. After an import there is nothing to compare it with, and it is not sent.
+	passwordChanged := !state.Password.IsNull() && !plan.Password.IsNull() && !plan.Password.IsUnknown() &&
+		(!plan.Password.Equal(state.Password) || !plan.HashFunction.Equal(state.HashFunction))
+	if passwordChanged {
 		apiUser.Password = plan.Password.ValueString()
 		apiUser.HashFunction = plan.HashFunction.ValueString()
+	}
+
+	// Asking for a password change again is for a changed password or a changed setting. Otherwise
+	// the flag goes back as Google has it, so that an update neither asks again of a user who has
+	// changed their password nor lets off one who has yet to.
+	if !passwordChanged && plan.ChangePasswordAtNextLogin.Equal(state.ChangePasswordAtNextLogin) {
+		current, err := r.client.GetUser(ctx, userKey, fetchOptions(r.providerData)...)
+		if err != nil {
+			resp.Diagnostics.AddError(
+				"Error updating user",
+				fmt.Sprintf("Could not read user %s before updating them: %s", userKey, apiErrorDetail(err)),
+			)
+			return
+		}
+		apiUser.ChangePasswordAtNextLogin = current != nil && current.ChangePasswordAtNextLogin
 	}
 
 	updatedUser, err := r.client.UpdateUser(ctx, userKey, apiUser, fetchOptions(r.providerData)...)
@@ -356,7 +439,20 @@ func (r *userResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		return
 	}
 
+	isAdmin := plan.IsAdmin
 	mapUserToState(updatedUser, &plan)
+	if !isAdmin.Equal(state.IsAdmin) {
+		if err := r.makeAdmin(ctx, updatedUser.Id, isAdmin); err != nil {
+			resp.Diagnostics.AddError(
+				"Error changing user's administrator privileges",
+				fmt.Sprintf("Updated user %s, but could not change whether they are a super administrator: %s", userKey, apiErrorDetail(err)),
+			)
+			plan.IsAdmin = state.IsAdmin
+			resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
+			return
+		}
+	}
+	plan.IsAdmin = isAdmin
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
@@ -373,7 +469,7 @@ func (r *userResource) Delete(ctx context.Context, req resource.DeleteRequest, r
 	}
 
 	err := r.client.DeleteUser(ctx, userKey, fetchOptions(r.providerData)...)
-	if err != nil {
+	if err != nil && !isNotFound(err) {
 		resp.Diagnostics.AddError(
 			"Error deleting user",
 			fmt.Sprintf("Could not delete user %s: %s", userKey, apiErrorDetail(err)),
@@ -392,7 +488,7 @@ func mapUserToState(u *user.User, state *userResourceModel) {
 	}
 
 	state.Id = types.StringValue(u.Id)
-	state.PrimaryEmail = types.StringValue(u.PrimaryEmail)
+	state.PrimaryEmail = addressValue(u.PrimaryEmail, state.PrimaryEmail)
 	state.CustomerId = types.StringValue(u.CustomerId)
 	state.Etag = types.StringValue(u.Etag)
 	state.IsAdmin = types.BoolValue(u.IsAdmin)
@@ -401,7 +497,11 @@ func mapUserToState(u *user.User, state *userResourceModel) {
 	state.Suspended = types.BoolValue(u.Suspended)
 	state.Archived = types.BoolValue(u.Archived)
 	state.IsMailboxSetup = types.BoolValue(u.IsMailboxSetup)
-	state.ChangePasswordAtNextLogin = types.BoolValue(u.ChangePasswordAtNextLogin)
+	// Google clears the flag once the user has changed their password, which is the flag done with
+	// rather than changed: it stays as configured.
+	if !state.ChangePasswordAtNextLogin.ValueBool() || u.ChangePasswordAtNextLogin {
+		state.ChangePasswordAtNextLogin = types.BoolValue(u.ChangePasswordAtNextLogin)
+	}
 	state.IpWhitelisted = types.BoolValue(u.IpWhitelisted)
 	state.IsEnrolledIn2Sv = types.BoolValue(u.IsEnrolledIn2Sv)
 	state.IsEnforcedIn2Sv = types.BoolValue(u.IsEnforcedIn2Sv)
