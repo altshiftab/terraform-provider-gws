@@ -66,7 +66,7 @@ func (r *groupResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 				Required:    true,
 				Description: "The group's display name.",
 			},
-			"description": schema.StringAttribute{
+			descriptionAttribute: schema.StringAttribute{
 				Optional:    true,
 				Description: "The group's description.",
 			},
@@ -132,6 +132,12 @@ func (r *groupResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanR
 	if !state.Email.Equal(plan.Email) || !state.Name.Equal(plan.Name) || !state.Description.Equal(plan.Description) {
 		plan.Etag = types.StringUnknown()
 		plan.DirectMembersCount = types.StringUnknown()
+		// A new address changes the aliases too: the old one becomes one, and the alias at the
+		// domain's test-google-a.com address follows the new one.
+		if !state.Email.Equal(plan.Email) {
+			plan.Aliases = types.ListUnknown(types.StringType)
+			plan.NonEditableAliases = types.ListUnknown(types.StringType)
+		}
 		resp.Diagnostics.Append(resp.Plan.Set(ctx, plan)...)
 	}
 }
@@ -208,6 +214,10 @@ func (r *groupResource) Update(ctx context.Context, req resource.UpdateRequest, 
 		Name:        plan.Name.ValueString(),
 		Description: plan.Description.ValueString(),
 	}
+	// Left out, the description would stay as it was: removing it is sending it empty.
+	if isCleared(plan.Description) {
+		apiGroup.ForceSendFields = []string{descriptionAttribute}
+	}
 
 	_, err := r.client.UpdateGroup(ctx, groupKey, apiGroup, fetchOptions(r.providerData)...)
 	if err != nil {
@@ -251,7 +261,7 @@ func (r *groupResource) Delete(ctx context.Context, req resource.DeleteRequest, 
 	}
 
 	err := r.client.DeleteGroup(ctx, groupKey, fetchOptions(r.providerData)...)
-	if err != nil {
+	if err != nil && !isNotFound(err) {
 		resp.Diagnostics.AddError(
 			"Error deleting group",
 			fmt.Sprintf("Could not delete group %s: %s", groupKey, apiErrorDetail(err)),
@@ -270,14 +280,9 @@ func mapGroupToState(ctx context.Context, g *group.Group, state *groupResourceMo
 	}
 
 	state.Id = types.StringValue(g.Id)
-	state.Email = types.StringValue(g.Email)
+	state.Email = addressValue(g.Email, state.Email)
 	state.Name = types.StringValue(g.Name)
-
-	if g.Description != "" {
-		state.Description = types.StringValue(g.Description)
-	} else {
-		state.Description = types.StringNull()
-	}
+	state.Description = optionalStringValue(g.Description, state.Description)
 	state.Etag = types.StringValue(g.Etag)
 	state.DirectMembersCount = types.StringValue(g.DirectMembersCount)
 	state.AdminCreated = types.BoolValue(g.AdminCreated)

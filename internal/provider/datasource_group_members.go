@@ -13,8 +13,8 @@ import (
 var _ datasource.DataSource = &groupMembersDataSource{}
 
 type groupMembersDataSourceModel struct {
-	GroupKey types.String       `tfsdk:"group_key"`
-	Members  []memberEntryModel `tfsdk:"members"`
+	GroupKey types.String        `tfsdk:"group_key"`
+	Members  []*memberEntryModel `tfsdk:"members"`
 }
 
 type memberEntryModel struct {
@@ -93,9 +93,13 @@ func (d *groupMembersDataSource) Read(ctx context.Context, req datasource.ReadRe
 		return
 	}
 
-	var entries []memberEntryModel
+	// Empty rather than nil: a group without members has an empty list, not a null one.
+	entries := make([]*memberEntryModel, 0, len(members))
 	for _, m := range members {
-		entries = append(entries, memberEntryModel{
+		if m == nil {
+			continue
+		}
+		entries = append(entries, &memberEntryModel{
 			Id:               types.StringValue(m.Id),
 			Email:            types.StringValue(m.Email),
 			Role:             types.StringValue(m.Role),

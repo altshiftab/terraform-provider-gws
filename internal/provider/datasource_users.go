@@ -13,8 +13,8 @@ import (
 var _ datasource.DataSource = &usersDataSource{}
 
 type usersDataSourceModel struct {
-	Customer types.String          `tfsdk:"customer"`
-	Users    []userDataSourceModel `tfsdk:"users"`
+	Customer types.String           `tfsdk:"customer"`
+	Users    []*userDataSourceModel `tfsdk:"users"`
 }
 
 type usersDataSource struct {
@@ -88,7 +88,8 @@ func (d *usersDataSource) Read(ctx context.Context, req datasource.ReadRequest, 
 		return
 	}
 
-	var entries []userDataSourceModel
+	// Empty rather than nil: no users is an empty list, not a null one.
+	entries := make([]*userDataSourceModel, 0, len(users))
 	for _, u := range users {
 		if u == nil {
 			continue

@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/altshiftab/utils_go/pkg/cloud/gws/groups_settings"
 	groupSettingsType "github.com/altshiftab/utils_go/pkg/cloud/gws/groups_settings/types/group"
@@ -245,7 +246,13 @@ func (r *groupSettingsResource) Create(ctx context.Context, req resource.CreateR
 	// Group settings always exist when the group exists. "Create" means setting desired values.
 	apiSettings := buildGroupSettingsFromPlan(&plan)
 
-	updatedSettings, err := r.client.Patch(ctx, groupEmail, apiSettings, fetchOptions(r.providerData)...)
+	// A group created in the same apply answers 404 here for a while; see awaitConsistent.
+	var updatedSettings *groupSettingsType.Group
+	err := awaitConsistent(ctx, func() error {
+		var err error
+		updatedSettings, err = r.client.Patch(ctx, groupEmail, apiSettings, fetchOptions(r.providerData)...)
+		return err
+	})
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error setting group settings",
@@ -402,6 +409,44 @@ func buildGroupSettingsFromPlan(plan *groupSettingsModel) *groupSettingsType.Gro
 		g.DefaultSender = plan.DefaultSender.ValueString()
 	}
 
+	// A setting configured as "" is one to clear, which only sending it empty does: left out of the
+	// PATCH, as an empty value otherwise is, it keeps what it had.
+	for name, value := range map[string]types.String{
+		"whoCanJoin":                         plan.WhoCanJoin,
+		"whoCanViewMembership":               plan.WhoCanViewMembership,
+		"whoCanViewGroup":                    plan.WhoCanViewGroup,
+		"whoCanPostMessage":                  plan.WhoCanPostMessage,
+		"whoCanLeaveGroup":                   plan.WhoCanLeaveGroup,
+		"whoCanContactOwner":                 plan.WhoCanContactOwner,
+		"whoCanDiscoverGroup":                plan.WhoCanDiscoverGroup,
+		"allowExternalMembers":               plan.AllowExternalMembers,
+		"allowWebPosting":                    plan.AllowWebPosting,
+		"primaryLanguage":                    plan.PrimaryLanguage,
+		"isArchived":                         plan.IsArchived,
+		"archiveOnly":                        plan.ArchiveOnly,
+		"messageModerationLevel":             plan.MessageModerationLevel,
+		"spamModerationLevel":                plan.SpamModerationLevel,
+		"replyTo":                            plan.ReplyTo,
+		"customReplyTo":                      plan.CustomReplyTo,
+		"includeCustomFooter":                plan.IncludeCustomFooter,
+		"customFooterText":                   plan.CustomFooterText,
+		"sendMessageDenyNotification":        plan.SendMessageDenyNotification,
+		"defaultMessageDenyNotificationText": plan.DefaultMessageDenyNotificationText,
+		"membersCanPostAsTheGroup":           plan.MembersCanPostAsTheGroup,
+		"includeInGlobalAddressList":         plan.IncludeInGlobalAddressList,
+		"favoriteRepliesOnTop":               plan.FavoriteRepliesOnTop,
+		"whoCanModerateMembers":              plan.WhoCanModerateMembers,
+		"whoCanModerateContent":              plan.WhoCanModerateContent,
+		"whoCanAssistContent":                plan.WhoCanAssistContent,
+		"enableCollaborativeInbox":           plan.EnableCollaborativeInbox,
+		"defaultSender":                      plan.DefaultSender,
+	} {
+		if !value.IsNull() && !value.IsUnknown() && value.ValueString() == "" {
+			g.ForceSendFields = append(g.ForceSendFields, name)
+		}
+	}
+	slices.Sort(g.ForceSendFields)
+
 	return g
 }
 
@@ -411,7 +456,7 @@ func mapGroupSettingsToState(g *groupSettingsType.Group, state *groupSettingsMod
 	}
 
 	if g.Email != "" {
-		state.GroupEmail = types.StringValue(g.Email)
+		state.GroupEmail = addressValue(g.Email, state.GroupEmail)
 	}
 
 	state.WhoCanJoin = types.StringValue(g.WhoCanJoin)

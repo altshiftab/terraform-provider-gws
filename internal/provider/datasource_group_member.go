@@ -114,6 +114,10 @@ func (d *groupMemberDataSource) Read(ctx context.Context, req datasource.ReadReq
 	memberKey := config.Email.ValueString()
 
 	apiMember, err := d.client.GetMember(ctx, groupKey, memberKey, fetchOptions(d.providerData)...)
+	if isNotFound(err) {
+		// members.get resolves an external member by ID alone; the member list finds it by address.
+		apiMember, err = findGroupMember(ctx, d.client, d.providerData, groupKey, memberKey)
+	}
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error reading group member",

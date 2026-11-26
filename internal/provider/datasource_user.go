@@ -213,8 +213,8 @@ func (d *userDataSource) Read(ctx context.Context, req datasource.ReadRequest, r
 }
 
 // newUserDataSourceModel maps a user from the API the way both user data sources present it.
-func newUserDataSourceModel(u *user.User) userDataSourceModel {
-	model := userDataSourceModel{
+func newUserDataSourceModel(u *user.User) *userDataSourceModel {
+	model := &userDataSourceModel{
 		Id:                         types.StringValue(u.Id),
 		PrimaryEmail:               types.StringValue(u.PrimaryEmail),
 		GivenName:                  types.StringNull(),

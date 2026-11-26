@@ -13,8 +13,8 @@ import (
 var _ datasource.DataSource = &groupsDataSource{}
 
 type groupsDataSourceModel struct {
-	Customer types.String      `tfsdk:"customer"`
-	Groups   []groupEntryModel `tfsdk:"groups"`
+	Customer types.String       `tfsdk:"customer"`
+	Groups   []*groupEntryModel `tfsdk:"groups"`
 }
 
 type groupEntryModel struct {
@@ -97,9 +97,13 @@ func (d *groupsDataSource) Read(ctx context.Context, req datasource.ReadRequest,
 		return
 	}
 
-	var entries []groupEntryModel
+	// Empty rather than nil: no groups is an empty list, not a null one.
+	entries := make([]*groupEntryModel, 0, len(groups))
 	for _, g := range groups {
-		entry := groupEntryModel{
+		if g == nil {
+			continue
+		}
+		entry := &groupEntryModel{
 			Id:                 types.StringValue(g.Id),
 			Email:              types.StringValue(g.Email),
 			Name:               types.StringValue(g.Name),

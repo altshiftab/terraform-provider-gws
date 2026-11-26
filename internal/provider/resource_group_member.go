@@ -20,6 +20,7 @@ import (
 var (
 	_ resource.Resource                = &groupMemberResource{}
 	_ resource.ResourceWithImportState = &groupMemberResource{}
+	_ resource.ResourceWithModifyPlan  = &groupMemberResource{}
 )
 
 type groupMemberResourceModel struct {
@@ -119,6 +120,25 @@ func (r *groupMemberResource) Configure(_ context.Context, req resource.Configur
 	r.providerData = data
 }
 
+// ModifyPlan leaves the etag unknown when the membership changes: the update answers with a new one.
+func (r *groupMemberResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+
+	var state, plan groupMemberResourceModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	if !state.Role.Equal(plan.Role) || !state.DeliverySettings.Equal(plan.DeliverySettings) {
+		plan.Etag = types.StringUnknown()
+		resp.Diagnostics.Append(resp.Plan.Set(ctx, plan)...)
+	}
+}
+
 func (r *groupMemberResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan groupMemberResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -133,7 +153,13 @@ func (r *groupMemberResource) Create(ctx context.Context, req resource.CreateReq
 	}
 
 	groupKey := plan.GroupKey.ValueString()
-	createdMember, err := r.client.CreateMember(ctx, groupKey, apiMember, fetchOptions(r.providerData)...)
+	// A group created in the same apply answers 404 here for a while; see awaitConsistent.
+	var createdMember *member.Member
+	err := awaitConsistent(ctx, func() error {
+		var err error
+		createdMember, err = r.client.CreateMember(ctx, groupKey, apiMember, fetchOptions(r.providerData)...)
+		return err
+	})
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error creating group member",
@@ -189,6 +215,11 @@ func (r *groupMemberResource) Read(ctx context.Context, req resource.ReadRequest
 		// answers both cases, and mapping its result back into state records the
 		// ID that later reads need.
 		apiMember, err = r.findMember(ctx, groupKey, email)
+		if isNotFound(err) {
+			// The group itself is gone, and the membership with it.
+			resp.State.RemoveResource(ctx)
+			return
+		}
 		if err != nil {
 			resp.Diagnostics.AddError(
 				"Error reading group member",
@@ -255,7 +286,7 @@ func (r *groupMemberResource) Delete(ctx context.Context, req resource.DeleteReq
 	}
 
 	err := r.client.DeleteMember(ctx, groupKey, memberKey, fetchOptions(r.providerData)...)
-	if err != nil {
+	if err != nil && !isNotFound(err) {
 		resp.Diagnostics.AddError(
 			"Error deleting group member",
 			fmt.Sprintf("Could not remove member %s from group %s: %s", memberKey, groupKey, apiErrorDetail(err)),
@@ -301,12 +332,16 @@ func (r *groupMemberResource) ImportState(ctx context.Context, req resource.Impo
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), match.Id)...)
 }
 
-// findMember locates a member of a group by ID or email address through the
+func (r *groupMemberResource) findMember(ctx context.Context, groupKey string, memberKey string) (*member.Member, error) {
+	return findGroupMember(ctx, r.client, r.providerData, groupKey, memberKey)
+}
+
+// findGroupMember locates a member of a group by ID or email address through the
 // member list, the one lookup that works for every member: members.get resolves
 // an external member by ID alone, and members.insert does not report that ID.
 // A member the group does not have is reported as a nil member and no error.
-func (r *groupMemberResource) findMember(ctx context.Context, groupKey string, memberKey string) (*member.Member, error) {
-	members, err := r.client.ListMembers(ctx, groupKey, fetchOptions(r.providerData)...)
+func findGroupMember(ctx context.Context, client *directory.Client, data *gwsProviderData, groupKey string, memberKey string) (*member.Member, error) {
+	members, err := client.ListMembers(ctx, groupKey, fetchOptions(data)...)
 	if err != nil {
 		return nil, altshiftErrors.New(fmt.Errorf("list members: %w", err), groupKey)
 	}
@@ -329,7 +364,7 @@ func mapMemberToState(m *member.Member, state *groupMemberResourceModel) {
 	}
 
 	state.Id = types.StringValue(m.Id)
-	state.Email = types.StringValue(m.Email)
+	state.Email = addressValue(m.Email, state.Email)
 	state.Role = types.StringValue(m.Role)
 	state.Type = types.StringValue(m.Type)
 	state.Status = types.StringValue(m.Status)

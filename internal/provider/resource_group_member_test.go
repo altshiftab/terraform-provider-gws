@@ -37,8 +37,11 @@ type memberHandler struct {
 	getStatus   int
 	list        []*member.Member
 	listCalls   int
+	listStatus  int
 	insert      *member.Member
 	insertCalls int
+	// insertNotFounds is how many inserts answer 404, as for a group created a moment ago.
+	insertNotFounds int
 }
 
 func (h *memberHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -50,9 +53,17 @@ func (h *memberHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/members"):
 		h.insertCalls++
+		if h.insertCalls <= h.insertNotFounds {
+			notFound()
+			return
+		}
 		writeJson(w, h.insert)
 	case strings.HasSuffix(r.URL.Path, "/members"):
 		h.listCalls++
+		if h.listStatus == http.StatusNotFound {
+			notFound()
+			return
+		}
 		writeJson(w, map[string]any{"members": h.list})
 	default:
 		if h.getStatus != 0 && h.getStatus != http.StatusOK {
@@ -182,6 +193,13 @@ func TestGroupMemberResourceRead(t *testing.T) {
 			name:          "a membership that is gone is removed from state",
 			stateId:       testMemberId,
 			handler:       &memberHandler{get: nil, list: nil},
+			wantRemoved:   true,
+			wantListCalls: 1,
+		},
+		{
+			name:          "a member of a group deleted out of band is removed from state",
+			stateId:       testMemberId,
+			handler:       &memberHandler{get: nil, listStatus: http.StatusNotFound},
 			wantRemoved:   true,
 			wantListCalls: 1,
 		},
@@ -426,6 +444,68 @@ func TestMapMemberToState(t *testing.T) {
 
 			if state != testCase.expected {
 				t.Errorf("state = %+v, want %+v", state, testCase.expected)
+			}
+		})
+	}
+}
+
+// TestGroupMemberResourceCreateAwaitsNewGroup adds a member to a group that answers 404 for a
+// moment after it was created, as Google's directory does.
+func TestGroupMemberResourceCreateAwaitsNewGroup(t *testing.T) {
+	t.Parallel()
+
+	handler := &memberHandler{
+		insertNotFounds: 1,
+		insert:          &member.Member{Id: testMemberId, Email: testMemberEmail, Role: "MEMBER", Type: "USER", Status: testMemberStatus},
+	}
+	r := testGroupMemberResource(t, handler)
+	memberSchema := groupMemberSchema(t)
+	raw := groupMemberObject(t, memberSchema, map[string]string{"group_key": testGroupKey, "email": testMemberEmail, "role": "MEMBER"})
+
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: memberSchema}}
+	r.Create(t.Context(), resource.CreateRequest{Plan: tfsdk.Plan{Schema: memberSchema, Raw: raw}}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("create: %v", resp.Diagnostics)
+	}
+	if handler.insertCalls != 2 {
+		t.Errorf("members.insert calls = %d, want 2", handler.insertCalls)
+	}
+}
+
+func TestGroupMemberResourceModifyPlan(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name        string
+		role        string
+		wantUnknown bool
+	}{
+		{name: "unchanged", role: "MEMBER"},
+		{name: "a new role", role: "MANAGER", wantUnknown: true},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := &groupMemberResource{}
+			memberSchema := groupMemberSchema(t)
+			state := groupMemberObject(t, memberSchema, map[string]string{"group_key": testGroupKey, "email": testMemberEmail, "role": "MEMBER", "etag": testMemberEtag})
+			plan := groupMemberObject(t, memberSchema, map[string]string{"group_key": testGroupKey, "email": testMemberEmail, "role": testCase.role, "etag": testMemberEtag})
+
+			resp := &resource.ModifyPlanResponse{Plan: tfsdk.Plan{Schema: memberSchema, Raw: plan}}
+			r.ModifyPlan(t.Context(), resource.ModifyPlanRequest{
+				State: tfsdk.State{Schema: memberSchema, Raw: state},
+				Plan:  tfsdk.Plan{Schema: memberSchema, Raw: plan},
+			}, resp)
+
+			var etag types.String
+			resp.Diagnostics.Append(resp.Plan.GetAttribute(t.Context(), path.Root("etag"), &etag)...)
+			if resp.Diagnostics.HasError() {
+				t.Fatalf("modify plan: %v", resp.Diagnostics)
+			}
+			if etag.IsUnknown() != testCase.wantUnknown {
+				t.Errorf("etag unknown: %v, want %v", etag.IsUnknown(), testCase.wantUnknown)
 			}
 		})
 	}

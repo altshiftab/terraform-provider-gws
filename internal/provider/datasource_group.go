@@ -77,7 +77,7 @@ func groupDataSourceAttributes(emailRequired bool) map[string]schema.Attribute {
 			Computed:    true,
 			Description: "The group's display name.",
 		},
-		"description": schema.StringAttribute{
+		descriptionAttribute: schema.StringAttribute{
 			Computed:    true,
 			Description: "The group's description.",
 		},

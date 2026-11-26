@@ -2,6 +2,7 @@ package provider
 
 // Attribute names and descriptions that several resources and data sources share.
 const (
+	descriptionAttribute   = "description"
 	emailAttribute         = "email"
 	etagDescription        = "ETag of the resource."
 	groupEmailDescription  = "The group's email address."
