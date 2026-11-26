@@ -1,5 +1,5 @@
-github.com/altshiftab/utils_go v1.135.1 h1:bA3R/cnrvCxyoQENzU7Xjo8ANv5Qb47SUAiIQYyi8+g=
-github.com/altshiftab/utils_go v1.135.1/go.mod h1:lNBqVAWMIhIISNz0pOQnsqRsCPg6S50Q62GH6slGBOk=
+github.com/altshiftab/utils_go v1.136.0 h1:KcvOnd0w5eE4e3JH/G9M1+VuYAiGy+JsLwsqssASJAA=
+github.com/altshiftab/utils_go v1.136.0/go.mod h1:lNBqVAWMIhIISNz0pOQnsqRsCPg6S50Q62GH6slGBOk=
 github.com/bufbuild/protocompile v0.14.1 h1:iA73zAf/fyljNjQKwYzUHD6AD4R8KMasmwa/FBatYVw=
 github.com/bufbuild/protocompile v0.14.1/go.mod h1:ppVdAIhbr2H8asPk6k4pY7t9zB1OU5DoEw9xY/FUi1c=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=

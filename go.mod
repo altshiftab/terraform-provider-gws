@@ -3,7 +3,7 @@ module github.com/altshift/terraform-provider-gws
 go 1.27
 
 require (
-	github.com/altshiftab/utils_go v1.135.1
+	github.com/altshiftab/utils_go v1.136.0
 	github.com/hashicorp/terraform-plugin-framework v1.19.0
 	github.com/hashicorp/terraform-plugin-go v0.31.0
 )
