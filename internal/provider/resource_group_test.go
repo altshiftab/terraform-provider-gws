@@ -1,3 +1,4 @@
+//nolint:piilint // Google gives each group a non-editable alias at <domain>.test-google-a.com, here for example.com.
 package provider
 
 import (
