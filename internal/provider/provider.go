@@ -18,6 +18,7 @@ import (
 	"github.com/altshiftab/utils_go/pkg/cloud/gws/drive/drive_config"
 	"github.com/altshiftab/utils_go/pkg/cloud/gws/gmail"
 	"github.com/altshiftab/utils_go/pkg/cloud/gws/groups_settings"
+	"github.com/altshiftab/utils_go/pkg/cloud/gws/policies"
 	"github.com/altshiftab/utils_go/pkg/http/types/fetch_config"
 	"github.com/altshiftab/utils_go/pkg/http/types/fetch_config/retry_config"
 	oauth2Config "github.com/altshiftab/utils_go/pkg/oauth2/types/config"
@@ -74,6 +75,7 @@ var defaultScopes = []string{
 	"https://www.googleapis.com/auth/apps.groups.settings",
 	"https://www.googleapis.com/auth/gmail.settings.basic",
 	"https://www.googleapis.com/auth/gmail.settings.sharing",
+	"https://www.googleapis.com/auth/cloud-identity.policies.readonly",
 	drive.ScopeDrive,
 }
 
@@ -141,6 +143,7 @@ type gwsProviderData struct {
 	groupsSettingsClient *groups_settings.Client
 	gmailClient          *gmail.Client
 	driveClient          *drive.Client
+	policiesClient       *policies.Client
 	fetchOption          fetch_config.Option
 }
 
@@ -394,6 +397,7 @@ func (p *gwsProvider) Configure(ctx context.Context, req provider.ConfigureReque
 		groupsSettingsClient: groups_settings.NewClient(),
 		gmailClient:          gmail.NewClient(),
 		driveClient:          drive.NewClient(drive_config.WithSupportsAllDrives(true)),
+		policiesClient:       policies.NewClient(),
 		fetchOption: fetch_config.WithHttpClient(
 			&http.Client{
 				Transport: &altshiftOauth2Transport.Transport{Source: tokenSource},
@@ -431,6 +435,7 @@ func (p *gwsProvider) DataSources(_ context.Context) []func() datasource.DataSou
 		NewGmailFilterDataSource,
 		NewGmailForwardingAddressDataSource,
 		NewDrivePermissionDataSource,
+		NewPoliciesDataSource,
 	}
 }
 

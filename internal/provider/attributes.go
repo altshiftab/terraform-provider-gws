@@ -2,6 +2,7 @@ package provider
 
 // Attribute names and descriptions that several resources and data sources share.
 const (
+	customerAttribute      = "customer"
 	descriptionAttribute   = "description"
 	emailAttribute         = "email"
 	etagDescription        = "ETag of the resource."
@@ -14,4 +15,6 @@ const (
 	filterSubjectAttribute              = "subject"
 	includeInGlobalAddressListAttribute = "include_in_global_address_list"
 	verificationStatusAttribute         = "verification_status"
+	// queryAttribute is a Gmail filter's search query and a policy's CEL query alike.
+	queryAttribute = "query"
 )

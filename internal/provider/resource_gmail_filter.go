@@ -97,7 +97,7 @@ func (r *gmailFilterResource) Schema(_ context.Context, _ resource.SchemaRequest
 						Optional:    true,
 						Description: "Case-insensitive phrase found in the message's subject.",
 					},
-					"query": schema.StringAttribute{
+					queryAttribute: schema.StringAttribute{
 						Optional:    true,
 						Description: "Gmail search query (e.g. \"from:someuser@example.com is:unread\").",
 					},

@@ -13,6 +13,8 @@ import (
 	"github.com/altshiftab/utils_go/pkg/cloud/gws/directory/directory_config"
 	"github.com/altshiftab/utils_go/pkg/cloud/gws/groups_settings"
 	"github.com/altshiftab/utils_go/pkg/cloud/gws/groups_settings/groups_settings_config"
+	"github.com/altshiftab/utils_go/pkg/cloud/gws/policies"
+	"github.com/altshiftab/utils_go/pkg/cloud/gws/policies/policies_config"
 	"github.com/altshiftab/utils_go/pkg/http/types/fetch_config"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -23,6 +25,7 @@ import (
 type recordedRequest struct {
 	method string
 	path   string
+	query  url.Values
 	body   string
 }
 
@@ -36,7 +39,7 @@ type recorder struct {
 
 func (r *recorder) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	body, _ := io.ReadAll(request.Body)
-	recorded := &recordedRequest{method: request.Method, path: request.URL.Path, body: string(body)}
+	recorded := &recordedRequest{method: request.Method, path: request.URL.Path, query: request.URL.Query(), body: string(body)}
 
 	r.mu.Lock()
 	r.requests = append(r.requests, recorded)
@@ -81,6 +84,7 @@ func testClients(t *testing.T, handler http.Handler) (*directory.Client, *groups
 	data := &gwsProviderData{
 		directoryClient:      directory.NewClient(directory_config.WithBaseUrl(baseUrl)),
 		groupsSettingsClient: groups_settings.NewClient(groups_settings_config.WithBaseUrl(baseUrl)),
+		policiesClient:       policies.NewClient(policies_config.WithBaseUrl(baseUrl)),
 		fetchOption:          fetch_config.WithHttpClient(server.Client()),
 	}
 

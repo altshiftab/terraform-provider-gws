@@ -60,7 +60,7 @@ func (d *gmailFilterDataSource) Schema(_ context.Context, _ datasource.SchemaReq
 						Computed:    true,
 						Description: "Case-insensitive phrase found in the message's subject.",
 					},
-					"query": schema.StringAttribute{
+					queryAttribute: schema.StringAttribute{
 						Computed:    true,
 						Description: "Gmail search query.",
 					},

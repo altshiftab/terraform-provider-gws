@@ -34,7 +34,7 @@ func (d *usersDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, 
 	resp.Schema = schema.Schema{
 		Description: "Lists all Google Workspace users.",
 		Attributes: map[string]schema.Attribute{
-			"customer": schema.StringAttribute{
+			customerAttribute: schema.StringAttribute{
 				Optional:    true,
 				Description: "Customer ID. Defaults to \"my_customer\".",
 			},
